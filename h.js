@@ -1,12 +1,10 @@
 /*
- * Lampa plugin: Пропуск заставки и рекапа (v0.1)
+ * Lampa plugin: Пропуск заставки и рекапа (v0.2)
  * Данные: TheIntroDB (https://theintrodb.org), поиск по TMDB-ID + сезон + серия.
  *
- * Установка: Настройки -> Расширения -> Добавить плагин -> ссылка на этот файл.
- * Настройки плагина: Настройки -> «Пропуск заставки».
- *
- * Управление: пока на экране кнопка «Пропустить», кнопка OK на пульте
- * (Enter на клавиатуре) пропускает сегмент. На телефоне - тап по кнопке.
+ * Плагин получает таймкоды и передаёт их в Lampa (поле segments).
+ * Кнопку и сам пропуск делает плеер: встроенный плеер Lampa или Just+ Player.
+ * Другие внешние плееры эти таймкоды от Lampa не получают.
  */
 (function () {
     'use strict';
@@ -14,9 +12,11 @@
     if (window.skipintro_plugin) return;
     window.skipintro_plugin = true;
 
-    var API = 'https://api.theintrodb.org/v3/media';
+    var API = ['https://api.theintrodb.org/v4/media', 'https://api.theintrodb.org/v3/media'];
+    var WAIT = 6000;   // сколько максимум задерживаем запуск ради таймкодов
+    var AHEAD = 5;     // на сколько следующих серий грузим таймкоды заранее
     var cache = {};
-    var st = { run: 0, segs: [], timer: null, btn: null, cur: null, done: {}, src: '', miss: 0, warned: false };
+    var playId = 0;
 
     // ---------- утилиты ----------
 
@@ -29,6 +29,7 @@
 
     function say(text) {
         if (opt('skipintro_debug', true)) Lampa.Noty.show(text);
+        console.log('SkipIntro', text);
     }
 
     function fmt(sec) {
@@ -55,16 +56,6 @@
     function getCard(el) {
         var act = (Lampa.Activity && Lampa.Activity.active && Lampa.Activity.active()) || {};
         return (el && (el.card || el.movie)) || act.movie || act.card || null;
-    }
-
-    function getVideo() {
-        try {
-            if (Lampa.PlayerVideo && Lampa.PlayerVideo.video) {
-                var v = Lampa.PlayerVideo.video();
-                if (v && typeof v.currentTime === 'number') return v;
-            }
-        } catch (e) {}
-        return document.querySelector('.player video') || document.querySelector('video');
     }
 
     // ---------- данные ----------
@@ -95,176 +86,131 @@
         return out;
     }
 
-    function load(url, ok, fail) {
-        if (cache[url]) return ok(cache[url]);
+    function request(query, ok, fail, n) {
+        n = n || 0;
+        if (cache[query]) return ok(cache[query]);
         var net = new Lampa.Reguest();
-        net.silent(url, function (json) {
-            var segs = normalize(json);
-            cache[url] = segs;
-            ok(segs);
+        net.timeout(5000);
+        net.silent(API[n] + query, function (json) {
+            cache[query] = normalize(json);
+            ok(cache[query]);
         }, function (xhr) {
-            fail(xhr && xhr.status);
-        }, false, { dataType: 'json', timeout: 10000 });
+            var status = xhr && xhr.status;
+            if (status !== 404 && n + 1 < API.length) request(query, ok, fail, n + 1);
+            else fail(status);
+        });
     }
 
-    // ---------- кнопка ----------
+    // ---------- серия ----------
 
-    function addStyle() {
-        if (document.getElementById('skipintro-style')) return;
-        var css = document.createElement('style');
-        css.id = 'skipintro-style';
-        css.textContent =
-            '.skipintro-btn{position:fixed;right:2.5em;bottom:9em;z-index:9999;padding:.7em 1.3em;' +
-            'border-radius:.6em;background:rgba(0,0,0,.78);color:#fff;font-size:1.25em;' +
-            'border:2px solid #fff;display:none}';
-        document.head.appendChild(css);
-    }
+    function makeQuery(card, el, isCurrent) {
+        var isTv = !!(card.name || card.number_of_seasons || card.first_air_date);
+        var query = '?tmdb_id=' + card.id;
+        // Фильм в плейлисте - это другие файлы того же фильма, их не трогаем
+        if (!isTv) return isCurrent ? query : null;
 
-    function showBtn(seg) {
-        if (!st.btn) {
-            st.btn = $('<div class="skipintro-btn"></div>');
-            st.btn.on('click', skipNow);
-            $('body').append(st.btn);
+        var season = el.season || el.season_number;
+        var episode = el.episode || el.episode_number;
+        if (!season || !episode) {
+            var url = typeof el.url === 'string' ? el.url : '';
+            var p = parseSE(el.title) || parseSE(el.path) || parseSE(url) || parseSE(el.name);
+            if (p) { season = season || p.season; episode = episode || p.episode; }
         }
-        st.btn.text(seg.label + '  (OK)').show();
+        if (!season || !episode) return null;
+        return query + '&season=' + season + '&episode=' + episode;
     }
 
-    function hideBtn() {
-        if (st.btn) st.btn.hide();
+    // Формат встроенных сегментов Lampa (секунды)
+    function apply(el, segs) {
+        if (!segs.length) return;
+        if (el.segments && el.segments.skip && el.segments.skip.length) return; // уже есть от источника
+        var result = {}, key;
+        for (key in (el.segments || {})) result[key] = el.segments[key];
+        result.skip = segs.map(function (s) { return { start: s.start, end: s.end, name: s.name }; });
+        el.segments = result;
     }
 
-    function skipNow() {
-        var v = getVideo(), s = st.cur;
-        if (!v || !s) return;
-        var target = s.end;
-        if (v.duration && target > v.duration - 1) target = v.duration - 1;
-        v.currentTime = target;
-        st.done[s.id] = true;
-        st.cur = null;
-        hideBtn();
-    }
-
-    function onKey(e) {
-        if (!st.cur || !st.btn || !st.btn.is(':visible')) return;
-        if (e.keyCode === 13 || e.key === 'Enter') {
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
-            skipNow();
+    // Текущая серия плюс несколько следующих из плейлиста
+    function targets(el) {
+        var list = el.playlist;
+        if (!list || !list.length) {
+            try { list = Lampa.PlayerPlaylist.get(); } catch (e) { list = []; }
         }
-    }
-
-    // ---------- цикл проверки ----------
-
-    function reselect(src) {
-        try {
-            var list = Lampa.PlayerPlaylist.get();
-            for (var i = 0; i < list.length; i++) {
-                if (list[i] && list[i].url === src) {
-                    onPlayStart(list[i]);
-                    return true;
-                }
+        var index = -1, i;
+        for (i = 0; i < list.length; i++) {
+            if (list[i] === el || (el.url && list[i].url === el.url)) { index = i; break; }
+        }
+        var out = [el];
+        if (index >= 0) {
+            for (i = index; i < list.length && i <= index + AHEAD; i++) {
+                if (list[i] !== el) out.push(list[i]);
             }
-        } catch (e) {}
-        return false;
+        }
+        return out;
     }
 
-    function tick() {
-        var v = getVideo();
-        if (!v) {
-            st.miss++;
-            if (st.miss === 20 && !st.warned) {
-                st.warned = true;
-                say('Заставка: встроенный плеер не найден (внешний плеер не поддерживается)');
-            }
-            return;
+    function externalWarning(el) {
+        if (!Lampa.Platform || !Lampa.Platform.is('android')) return '';
+        var inner = el.launch_player === 'lampa' || el.launch_player === 'inner';
+        var field = el.torrent_hash ? 'player_torrent' : 'player';
+        if (!inner && Lampa.Storage.field(field) === 'android') {
+            return ' | Включён внешний плеер: пропуск сработает только в Just+ Player или во встроенном плеере Lampa';
         }
-        st.miss = 0;
-
-        var src = v.currentSrc || '';
-        if (!st.src) st.src = src;
-        else if (src && src !== st.src) {
-            st.src = src;
-            if (reselect(src)) return;
-        }
-
-        var t = v.currentTime || 0, seg = null, i;
-        for (i = 0; i < st.segs.length; i++) {
-            var s = st.segs[i];
-            if (t >= s.start - 0.3 && t < s.end - 1) { seg = s; break; }
-        }
-
-        if (!seg) {
-            st.cur = null;
-            hideBtn();
-            return;
-        }
-
-        if (opt('skipintro_mode', 'button') === 'auto') {
-            if (!st.done[seg.id]) {
-                st.cur = seg;
-                skipNow();
-                say(seg.name + ' пропущена');
-            }
-            return;
-        }
-
-        st.cur = seg;
-        showBtn(seg);
+        return '';
     }
 
-    function stop() {
-        st.run++;
-        if (st.timer) clearInterval(st.timer);
-        st.timer = null;
-        st.segs = [];
-        st.cur = null;
-        st.done = {};
-        st.src = '';
-        st.miss = 0;
-        st.warned = false;
-        hideBtn();
-    }
-
-    // ---------- запуск серии ----------
-
-    function onPlayStart(el) {
-        stop();
-        if (opt('skipintro_mode', 'button') === 'off') return;
-        var run = st.run;
-
+    // Загружает таймкоды и вызывает done(), когда можно запускать плеер
+    function prepare(el, done) {
         var card = getCard(el);
-        if (!card || !card.id) { say('Заставка: не удалось определить фильм или сериал'); return; }
+        if (!card || !card.id) { say('Заставка: не удалось определить фильм или сериал'); return done(); }
         if (card.source && card.source !== 'tmdb' && card.source !== 'cub') {
             say('Заставка: источник «' + card.source + '» не поддерживается (нужен TMDB)');
-            return;
+            return done();
         }
 
-        var isTv = !!(card.name || card.number_of_seasons || card.first_air_date);
-        var url = API + '?tmdb_id=' + card.id;
+        // Кнопка или авто - это штатная настройка плеера Lampa
+        Lampa.Storage.set('player_segments_skip', opt('skipintro_mode', 'button') === 'auto' ? 'auto' : 'user');
 
-        if (isTv) {
-            var season = el && (el.season || el.season_number);
-            var episode = el && (el.episode || el.episode_number);
-            if (!season || !episode) {
-                var p = parseSE(el && el.title) || parseSE(el && el.path) || parseSE(el && el.url) || parseSE(el && el.name);
-                if (p) { season = season || p.season; episode = episode || p.episode; }
-            }
-            if (!season || !episode) { say('Заставка: не удалось определить сезон и серию'); return; }
-            url += '&season=' + season + '&episode=' + episode;
+        var finished = false, left = 0, message = '', timer;
+
+        function finish() {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            say((message || 'Заставка: сервер таймкодов не успел ответить') + externalWarning(el));
+            done();
         }
 
-        load(url, function (segs) {
-            if (run !== st.run) return;
-            if (!segs.length) { say('Заставка: данных по этой серии нет'); return; }
-            st.segs = segs;
-            say(segs.map(function (s) { return s.name + ' ' + fmt(s.start) + '-' + fmt(s.end); }).join(', '));
-            st.timer = setInterval(tick, 400);
-        }, function (status) {
-            if (run !== st.run) return;
-            if (status === 404) say('Заставка: данных по этой серии нет');
-            else if (!status) say('Заставка: нет связи с api.theintrodb.org (сеть или CORS)');
-            else say('Заставка: ошибка API ' + status);
+        var jobs = [];
+        targets(el).forEach(function (item, i) {
+            var query = makeQuery(card, item, i === 0);
+            if (query) jobs.push({ item: item, query: query, current: i === 0 });
+            else if (i === 0) message = 'Заставка: не удалось определить сезон и серию';
+        });
+
+        left = jobs.length;
+        if (!left) return finish();
+        timer = setTimeout(finish, WAIT);
+
+        jobs.forEach(function (job) {
+            function next() { if (--left === 0) finish(); }
+
+            request(job.query, function (segs) {
+                apply(job.item, segs);
+                if (job.current) {
+                    message = segs.length
+                        ? 'Заставка: ' + segs.map(function (s) { return s.name + ' ' + fmt(s.start) + '-' + fmt(s.end); }).join(', ')
+                        : 'Заставка: данных по этой серии нет';
+                }
+                next();
+            }, function (status) {
+                if (job.current) {
+                    if (status === 404) message = 'Заставка: данных по этой серии нет';
+                    else if (!status) message = 'Заставка: нет связи с api.theintrodb.org';
+                    else message = 'Заставка: ошибка API ' + status;
+                }
+                next();
+            });
         });
     }
 
@@ -289,7 +235,7 @@
             },
             field: {
                 name: 'Режим',
-                description: 'Кнопка: пропуск по OK на пульте. Автоматически: без нажатия.'
+                description: 'Кнопка: штатная кнопка плеера, нажать OK. Автоматически: без нажатия.'
             }
         });
 
@@ -307,17 +253,26 @@
     }
 
     function start() {
-        addStyle();
         addSettings();
 
         var origPlay = Lampa.Player.play;
         Lampa.Player.play = function (el) {
-            try { onPlayStart(el); } catch (e) { say('Заставка: ошибка ' + e.message); }
-            return origPlay.apply(this, arguments);
+            var self = this, args = arguments, id = ++playId;
+            var launched = false;
+
+            function launch() {
+                if (launched || id !== playId) return;
+                launched = true;
+                origPlay.apply(self, args);
+            }
+
+            if (!el || el.iptv || opt('skipintro_mode', 'button') === 'off') return launch();
+
+            try { prepare(el, launch); }
+            catch (e) { say('Заставка: ошибка ' + e.message); launch(); }
         };
 
-        try { Lampa.Player.listener.follow('destroy', stop); } catch (e) {}
-        document.addEventListener('keydown', onKey, true);
+        say('Пропуск заставки v0.2 загружен');
     }
 
     if (window.appready) start();
