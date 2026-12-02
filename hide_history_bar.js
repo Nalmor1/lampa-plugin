@@ -5,6 +5,21 @@
     if (window.__hhbLoaded) return;
     window.__hhbLoaded = true;
 
+    // Тихий вывод ошибок в консоль вместо пустых catch
+    function log(err) {
+        if (window.console && console.warn) console.warn('[hide_history_bar]', err);
+    }
+
+    // Ограниченное ожидание: проверяем раз в 200 мс, максимум 50 раз (около 10 секунд), потом останавливаемся
+    function waitFor(check, done) {
+        var tries = 0;
+        (function step() {
+            if (check()) return done();
+            if (++tries >= 50) return;
+            setTimeout(step, 200);
+        })();
+    }
+
     // Текст полосы, которую нужно скрыть (можно добавить другие варианты)
     var TEXTS = ['нет истории просмотра'];
     var CLASS = 'hhb-invisible';
@@ -93,7 +108,7 @@
                     var current = Lampa.Controller.enabled && Lampa.Controller.enabled();
                     if (current && current.name) Lampa.Controller.toggle(current.name);
                 }
-            } catch (e) {}
+            } catch (e) { log(e); }
         }, 0);
     }
 
@@ -211,11 +226,17 @@
         var boxes = root.querySelectorAll(GENRES_BOX);
         for (var i = 0; i < boxes.length; i++) {
             (function (box) {
+                // актуальный текст жанров хранится на самом блоке: если блок
+                // переиспользуют для другого фильма, наблюдатель увидит новое значение
+                box._hhbGt = gt;
                 hideGenreLine(box, gt);
+                // один наблюдатель на блок, повторно не создаём
+                if (box._hhbGenreObserver) return;
                 // строку могут перерисовать позже (например, плагин добавил качество)
-                new MutationObserver(function () {
-                    try { hideGenreLine(box, gt); } catch (e) {}
-                }).observe(box, { childList: true });
+                box._hhbGenreObserver = new MutationObserver(function () {
+                    try { hideGenreLine(box, box._hhbGt); } catch (e) { log(e); }
+                });
+                box._hhbGenreObserver.observe(box, { childList: true });
             })(boxes[i]);
         }
     }
@@ -269,7 +290,7 @@
                 if (checkEl(sels[r])) hidden = true;
             }
             if (hidden) refreshController();
-        } catch (err) {}
+        } catch (err) { log(err); }
     });
 
     // Верхняя панель: следим за сменой классов (например, добавилась анимация или вернулся selector).
@@ -282,12 +303,12 @@
                 if (tg && tg.nodeType === 1 && tg.classList && tg.classList.contains('head__action') && checkEl(tg)) hidden = true;
             }
             if (hidden) refreshController();
-        } catch (err) {}
+        } catch (err) { log(err); }
     });
     // В верхней панели следим только за заголовком и значками.
     // Часы и индикаторы сети не трогаем.
     var titleObserver = new MutationObserver(function () {
-        try { fixHeadTitle(); } catch (e) {}
+        try { fixHeadTitle(); } catch (e) { log(e); }
     });
 
     function watchHead() {
@@ -335,7 +356,7 @@
                 var box = e.item.render(true);
                 watch(box);
                 if (HIDE_GENRES) {
-                    try { hideGenres(box, e.data); } catch (err) {}
+                    try { hideGenres(box, e.data); } catch (err) { log(err); }
                 }
             }
         });
@@ -360,35 +381,32 @@
         try {
             var now = window.Lampa && Lampa.Activity && Lampa.Activity.active();
             if (now) watchScreen(now.component, now);
-        } catch (e) {}
+        } catch (e) { log(e); }
     }
 
     // ===== Блоки «Метаданные», «Настроения» и «Комментарии» на экране фильма =====
     // Отключаем сами запросы этих данных: Lampa их не загружает и блоки не создаёт.
-    function disableMetadata() {
-        if (!window.lampa_settings || !window.lampa_settings.disable_features) {
-            return setTimeout(disableMetadata, 200);
-        }
+    // Ждём настройки Lampa не дольше ~10 секунд, потом перестаём проверять.
+    waitFor(function () {
+        return window.lampa_settings && window.lampa_settings.disable_features;
+    }, function () {
         window.lampa_settings.disable_features.metadata = true;
         window.lampa_settings.disable_features.discuss = true;
-    }
-
-    disableMetadata();
+    });
 
     // ===== Пульт: с «Торрентов» вниз сразу на «Жанр» =====
     // Lampa даёт выбрать текст описания, но никак его не подсвечивает.
     // Убираем описание из пути пульта, если ниже есть что выбрать.
-    function skipDescriptionText() {
-        if (!window.Lampa || !Lampa.Listener) return setTimeout(skipDescriptionText, 200);
+    waitFor(function () {
+        return window.Lampa && Lampa.Listener;
+    }, function () {
         Lampa.Listener.follow('full', function (e) {
             if (e.type !== 'build' || e.name !== 'description' || !e.item) return;
             var box = e.item.render(true);
             var text = box && box.querySelector('.full-descr__text');
             if (text && box.querySelectorAll('.selector').length > 1) text.classList.remove('selector');
         });
-    }
-
-    skipDescriptionText();
+    });
 
     if (window.appready) start();
     else if (window.Lampa && Lampa.Listener) {
