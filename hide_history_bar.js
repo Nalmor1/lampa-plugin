@@ -10,12 +10,12 @@
         if (window.console && console.warn) console.warn('[hide_history_bar]', err);
     }
 
-    // Ограниченное ожидание: проверяем раз в 200 мс, максимум 50 раз (около 10 секунд), потом останавливаемся
+    // Ограниченное ожидание: проверяем раз в 200 мс, максимум 150 раз (около 30 секунд) — на медленных приставках Lampa грузится дольше
     function waitFor(check, done) {
         var tries = 0;
         (function step() {
             if (check()) return done();
-            if (++tries >= 50) return;
+            if (++tries >= 150) return;
             setTimeout(step, 200);
         })();
     }
@@ -384,14 +384,15 @@
         } catch (e) { log(e); }
     }
 
-    // ===== Блоки «Метаданные», «Настроения» и «Комментарии» на экране фильма =====
+    // ===== Блоки «Метаданные», «Настроения» и «Комментарии» на экране фильма, а также меню ИИ-ассистента =====
     // Отключаем сами запросы этих данных: Lampa их не загружает и блоки не создаёт.
-    // Ждём настройки Lampa не дольше ~10 секунд, потом перестаём проверять.
+    // Ждём настройки Lampa не дольше ~30 секунд, потом перестаём проверять.
     waitFor(function () {
         return window.lampa_settings && window.lampa_settings.disable_features;
     }, function () {
         window.lampa_settings.disable_features.metadata = true;
         window.lampa_settings.disable_features.discuss = true;
+        window.lampa_settings.disable_features.ai = true; // ИИ-ассистент: пункты «Рекомендации» и «Факты» в меню карточки
     });
 
     // ===== Пульт: с «Торрентов» вниз сразу на «Жанр» =====
