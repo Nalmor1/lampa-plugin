@@ -56,10 +56,6 @@
     // Прятать колесо загрузки в центре экрана (при переходе по вкладкам и разделам)
     var HIDE_LOADER = true;
 
-    // Прятать жанры в строке под рейтингами на экране фильма («Приключения | Триллер»).
-    // Длительность, сезоны, серии и качество остаются. Блок «Жанр» в описании не трогаем.
-    var HIDE_GENRES = false;
-
     // Все правила стилей — одним блоком
     var css = '.' + CLASS;
     for (var q = 0; q < HIDE_HEAD_CLASSES.length; q++) css += ',.head .' + HIDE_HEAD_CLASSES[q];
@@ -209,60 +205,6 @@
         return scanTree(root);
     }
 
-    // ===== Жанры в строке под рейтингами =====
-    // Жанры приходят в том же ответе TMDB, что и вся карточка, отдельного запроса нет.
-    // Прячем их сразу после построения блока, до первой отрисовки, поэтому не мелькают.
-    var GENRES_BOX = '.full-start-new__details, .full-start__details';
-    var SPLIT_CLASS = 'full-start-new__split';
-
-    // Текст, которым Lampa выводит жанры: названия через « | », не больше пяти
-    function genreText(data) {
-        var g = data && data.movie && data.movie.genres;
-        if (!g || !g.length) return '';
-        var names = [];
-        for (var i = 0; i < g.length && names.length < 5; i++) {
-            if (g[i] && g[i].name) names.push(g[i].name);
-        }
-        return names.join(' | ').replace(/\s+/g, ' ').trim().toLowerCase();
-    }
-
-    function hideGenreLine(box, gt) {
-        var items = box.children;
-        for (var i = 0; i < items.length; i++) {
-            var sp = items[i];
-            if (sp.classList.contains(CLASS) || sp.classList.contains(SPLIT_CLASS)) continue;
-            var t = (sp.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-            if (t !== gt) continue;
-            sp.classList.add(CLASS);
-            // вместе с жанрами прячем одну точку рядом, чтобы не остались две подряд
-            var prev = sp.previousElementSibling, next = sp.nextElementSibling;
-            if (prev && prev.classList.contains(SPLIT_CLASS)) prev.classList.add(CLASS);
-            else if (next && next.classList.contains(SPLIT_CLASS)) next.classList.add(CLASS);
-            return;
-        }
-    }
-
-    function hideGenres(root, data) {
-        var gt = genreText(data);
-        if (!gt || !root || !root.querySelectorAll) return;
-        var boxes = root.querySelectorAll(GENRES_BOX);
-        for (var i = 0; i < boxes.length; i++) {
-            (function (box) {
-                // актуальный текст жанров хранится на самом блоке: если блок
-                // переиспользуют для другого фильма, наблюдатель увидит новое значение
-                box._hhbGt = gt;
-                hideGenreLine(box, gt);
-                // один наблюдатель на блок, повторно не создаём
-                if (box._hhbGenreObserver) return;
-                // строку могут перерисовать позже (например, плагин добавил качество)
-                box._hhbGenreObserver = new MutationObserver(function () {
-                    try { hideGenreLine(box, box._hhbGt); } catch (e) { log(e); }
-                });
-                box._hhbGenreObserver.observe(box, { childList: true });
-            })(boxes[i]);
-        }
-    }
-
     // ===== Заголовок «Главная - CUB» / «Главная - TMDB» → «Главная» =====
     // Убирает « - CUB» и « - TMDB» (и с тире «–», «—») в конце заголовка в верхней панели
     var TITLE_REGEX = /\s*[-\u2013\u2014]\s*(?:CUB|TMDB)\s*$/i;
@@ -390,11 +332,7 @@
         // кнопки на экране фильма (в том числе добавленные позже)
         Lampa.Listener.follow('full', function (e) {
             if (e.type === 'build' && e.name === 'start' && e.item) {
-                var box = e.item.render(true);
-                watch(box);
-                if (HIDE_GENRES) {
-                    try { hideGenres(box, e.data); } catch (err) { log(err); }
-                }
+                watch(e.item.render(true));
             }
         });
 
