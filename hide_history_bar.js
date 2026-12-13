@@ -344,7 +344,25 @@
         }
     }
 
+    // ===== Рамка пульта не встаёт на пустую строку истории =====
+    // Прячем её до того, как Lampa соберёт список для пульта, иначе рамка сначала
+    // встаёт на эту строку и только потом переезжает на первую раздачу
+    function hideHistoryBeforeFocus() {
+        if (!window.Lampa || !Lampa.Controller || !Lampa.Controller.collectionSet) return;
+        var collectionSet = Lampa.Controller.collectionSet;
+
+        Lampa.Controller.collectionSet = function (html) {
+            try {
+                var root = html && html.jquery ? html[0] : html;
+                var line = root && root.querySelector && root.querySelector('.watched-history.selector');
+                if (line && matchesText((line.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase())) hideEl(line);
+            } catch (e) { log(e); }
+            return collectionSet.apply(this, arguments);
+        };
+    }
+
     function start() {
+        hideHistoryBeforeFocus();
         if (checkTree(document.body)) refreshController();
         fixHeadTitle();
         watchHead();
@@ -390,4 +408,76 @@
             if (e.type === 'ready') start();
         });
     }
+})();
+
+// ===== Open Matte: такие раздачи поднимаются в начало списка торрентов =====
+(function () {
+    'use strict';
+
+    if (window.openmatte_plugin) return;
+    window.openmatte_plugin = true;
+
+    var MATTE = /open[\s._\-]*mat{1,2}e(?![a-z])|без\s+(?:чёрных\s+|черных\s+)?полос/i;
+
+    function isMatte(item) {
+        return MATTE.test(item.Title || '');
+    }
+
+    // Lampa строит список торрентов через Results.filter, поэтому порядок
+    // меняется здесь, ещё до отрисовки списка и установки рамки
+    function patchList(list) {
+        if (!Array.isArray(list)) return list;
+
+        Object.defineProperty(list, 'filter', {
+            configurable: true,
+            writable: true,
+            value: function (callback, context) {
+                var found = Array.prototype.filter.call(this, callback, context);
+                var matte = [];
+                var other = [];
+
+                found.forEach(function (item) {
+                    (isMatte(item) ? matte : other).push(item);
+                });
+
+                return matte.concat(other);
+            }
+        });
+
+        return list;
+    }
+
+    // Lampa при сортировке заменяет массив новым, поэтому следим за заменой
+    function patchData(data) {
+        if (!data || !Array.isArray(data.Results)) return;
+
+        var list = patchList(data.Results);
+
+        Object.defineProperty(data, 'Results', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+                return list;
+            },
+            set: function (value) {
+                list = patchList(value);
+            }
+        });
+    }
+
+    function start() {
+        var get = Lampa.Parser.get;
+
+        Lampa.Parser.get = function (params, oncomplete, onerror) {
+            return get.call(this, params, function (data) {
+                try {
+                    patchData(data);
+                } catch (e) {}
+
+                if (oncomplete) oncomplete(data);
+            }, onerror);
+        };
+    }
+
+    if (window.Lampa && Lampa.Parser) start();
 })();
