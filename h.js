@@ -6,6 +6,9 @@
 
     var MATTE = /open[\s._\-]*mat{1,2}e\b|без\s+(?:чёрных\s+|черных\s+)?полос/i;
 
+    // первая раздача в списке: рамка рисуется на ней сразу
+    var first = null;
+
     function isMatte(item) {
         return MATTE.test(item.Title || '');
     }
@@ -27,7 +30,10 @@
                     (isMatte(item) ? matte : other).push(item);
                 });
 
-                return matte.concat(other);
+                var result = matte.concat(other);
+                first = result[0] || null;
+
+                return result;
             }
         });
 
@@ -53,6 +59,12 @@
     }
 
     function start() {
+        Lampa.Listener.follow('torrent', function (e) {
+            if (e.type === 'render' && e.element === first && Lampa.Platform.screen('tv')) {
+                e.item.addClass('focus');
+            }
+        });
+
         var get = Lampa.Parser.get;
 
         Lampa.Parser.get = function (params, oncomplete, onerror) {
