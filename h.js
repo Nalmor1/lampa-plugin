@@ -1,75 +1,69 @@
 (function () {
     'use strict';
 
-    if (!window.Lampa || window.openmatte_plugin) return;
+    if (window.openmatte_plugin) return;
     window.openmatte_plugin = true;
 
     var MATTE = /open[\s._\-]*mat{1,2}e\b|без\s+(?:чёрных\s+|черных\s+)?полос/i;
 
-    function enabled() {
-        var v = Lampa.Storage.get('openmatte_only', 'true');
-        return v === true || v === 'true';
+    function isMatte(el) {
+        var t = el.querySelector('.torrent-item__title');
+        return MATTE.test((t || el).textContent || '');
     }
 
-    function titleOf(item) {
-        return String((item && (item.Title || item.title)) || '');
-    }
-
-    function patchParser() {
-        if (!Lampa.Parser || typeof Lampa.Parser.get !== 'function') return;
-
-        var original = Lampa.Parser.get;
-
-        Lampa.Parser.get = function (params, oncomplite, onerror) {
-            return original.call(this, params, function (json) {
-                try {
-                    if (enabled() && json && Array.isArray(json.Results) && json.Results.length) {
-                        var matched = json.Results.filter(function (r) {
-                            return MATTE.test(titleOf(r));
-                        });
-
-                        if (matched.length) json.Results = matched;
-                        else Lampa.Noty.show('Open Matte раздач не найдено, показаны все');
-                    }
-                } catch (e) {}
-
-                oncomplite(json);
-            }, onerror);
-        };
-    }
-
-    function addSettings() {
-        if (!Lampa.SettingsApi) return;
-
-        Lampa.SettingsApi.addComponent({
-            component: 'openmatte',
-            name: 'Open Matte',
-            icon: '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="#fff" d="M3 5h18a1 1 0 011 1v12a1 1 0 01-1 1H3a1 1 0 01-1-1V6a1 1 0 011-1zm1 2v10h16V7H4z"/></svg>'
+    function reorder(parent) {
+        var kids = Array.prototype.filter.call(parent.children, function (el) {
+            return el.classList.contains('torrent-item');
         });
 
-        Lampa.SettingsApi.addParam({
-            component: 'openmatte',
-            param: {
-                name: 'openmatte_only',
-                type: 'trigger',
-                default: true
-            },
-            field: {
-                name: 'Только Open Matte',
-                description: 'В списке торрентов оставлять только раздачи Open Matte (без чёрных полос). Если таких нет, показываются все.'
+        var matte = kids.filter(isMatte);
+        if (!matte.length || matte.length === kids.length) return;
+
+        var ordered = matte.every(function (el, i) {
+            return kids[i] === el;
+        });
+        if (ordered) return;
+
+        var marker = document.createComment('');
+        parent.insertBefore(marker, kids[0]);
+        matte.forEach(function (el) {
+            parent.insertBefore(el, marker);
+        });
+        parent.removeChild(marker);
+    }
+
+    function itemIn(node) {
+        if (node.nodeType !== 1) return null;
+        if (node.classList.contains('torrent-item')) return node;
+        return node.querySelector ? node.querySelector('.torrent-item') : null;
+    }
+
+    var observer = new MutationObserver(function (records) {
+        var parents = [];
+
+        for (var i = 0; i < records.length; i++) {
+            var added = records[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+                var item = itemIn(added[j]);
+                if (item && item.parentNode && parents.indexOf(item.parentNode) < 0) {
+                    parents.push(item.parentNode);
+                }
             }
-        });
-    }
+        }
+
+        if (!parents.length) return;
+
+        try {
+            parents.forEach(reorder);
+        } catch (e) {}
+
+        observer.takeRecords();
+    });
 
     function start() {
-        patchParser();
-        addSettings();
+        observer.observe(document.body, { childList: true, subtree: true });
     }
 
-    if (window.appready) start();
-    else {
-        Lampa.Listener.follow('app', function (e) {
-            if (e.type === 'ready') start();
-        });
-    }
+    if (document.body) start();
+    else document.addEventListener('DOMContentLoaded', start);
 })();
