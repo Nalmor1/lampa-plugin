@@ -11,11 +11,15 @@
     }
 
     // Ограниченное ожидание: проверяем раз в 200 мс, максимум 150 раз (около 30 секунд) — на медленных приставках Lampa грузится дольше
-    function waitFor(check, done) {
+    // name нужен только для сообщения в консоли, если дождаться не удалось
+    function waitFor(check, done, name) {
         var tries = 0;
         (function step() {
             if (check()) return done();
-            if (++tries >= 150) return;
+            if (++tries >= 150) {
+                log('не дождались: ' + (name || 'условие'));
+                return;
+            }
             setTimeout(step, 200);
         })();
     }
@@ -177,14 +181,32 @@
         return false;
     }
 
-    function checkTree(root) {
+    // Номер текущей пачки изменений. К моменту вызова наблюдателя DOM уже собран целиком,
+    // поэтому родитель и его потомки, попавшие в одну пачку, раньше обходились по нескольку раз.
+    // Теперь каждый узел за пачку проверяется (и читается его текст) только один раз.
+    var batch = 0;
+
+    function scanTree(root) {
         if (!root || root.nodeType !== 1) return false;
-        var hidden = checkEl(root);
+        var hidden = false;
+        if (root._hhbB !== batch) {
+            root._hhbB = batch;
+            hidden = checkEl(root);
+        }
         var nodes = root.querySelectorAll('.selector, .head__action');
         for (var i = 0; i < nodes.length; i++) {
-            if (checkEl(nodes[i])) hidden = true;
+            var n = nodes[i];
+            if (n._hhbB === batch) continue;
+            n._hhbB = batch;
+            if (checkEl(n)) hidden = true;
         }
         return hidden;
+    }
+
+    // Вызов вне наблюдателя всегда начинает новую пачку
+    function checkTree(root) {
+        batch++;
+        return scanTree(root);
     }
 
     // ===== Жанры в строке под рейтингами =====
@@ -268,9 +290,11 @@
     // поэтому лишнее скрывается мгновенно и не успевает мелькнуть.
     // Изменения собираем за весь пакет и каждый элемент проверяем один раз.
     var observer = new MutationObserver(function (mutations) {
+        var sels = [];
         try {
+            batch++;
             var hidden = false;
-            var roots = [], sels = [];
+            var roots = [], lastT = null;
             for (var i = 0; i < mutations.length; i++) {
                 var m = mutations[i];
                 for (var k = 0; k < m.addedNodes.length; k++) {
@@ -278,19 +302,29 @@
                 }
                 // текст мог появиться внутри уже существующего элемента
                 var t = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
+                // подряд идущие записи часто относятся к одному элементу: closest() считаем один раз
+                if (t === lastT) continue;
+                lastT = t;
                 var s = t && t.closest ? t.closest('.selector') : null;
                 if (s && !s._hhbQ) { s._hhbQ = true; sels.push(s); }
             }
             var r;
             for (r = 0; r < roots.length; r++) {
-                if (checkTree(roots[r])) hidden = true;
+                if (scanTree(roots[r])) hidden = true;
             }
             for (r = 0; r < sels.length; r++) {
-                sels[r]._hhbQ = false;
-                if (checkEl(sels[r])) hidden = true;
+                var sel = sels[r];
+                if (sel._hhbB === batch) continue; // уже проверен в этой пачке вместе с родителем
+                sel._hhbB = batch;
+                if (checkEl(sel)) hidden = true;
             }
             if (hidden) refreshController();
-        } catch (err) { log(err); }
+        } catch (err) {
+            log(err);
+        } finally {
+            // флаги сбрасываем всегда: после ошибки элементы не должны навсегда выпасть из проверки
+            for (var f = 0; f < sels.length; f++) sels[f]._hhbQ = false;
+        }
     });
 
     // Верхняя панель: следим за сменой классов (например, добавилась анимация или вернулся selector).
@@ -332,7 +366,10 @@
         'recomend', 'watch_history', 'friend'];
 
     function watch(el) {
-        if (!el) return;
+        // 'create' и 'start' приходят для одного экрана, а при возврате назад 'start' повторяется:
+        // наблюдатель на элементе уже стоит и сам ловит всё новое, повторный обход не нужен
+        if (!el || el._hhbW) return;
+        el._hhbW = true;
         observer.observe(el, { childList: true, subtree: true });
         if (checkTree(el)) refreshController();
     }
@@ -393,7 +430,7 @@
         window.lampa_settings.disable_features.metadata = true;
         window.lampa_settings.disable_features.discuss = true;
         window.lampa_settings.disable_features.ai = true; // ИИ-ассистент: пункты «Рекомендации» и «Факты» в меню карточки
-    });
+    }, 'lampa_settings.disable_features');
 
     // ===== Пульт: с «Торрентов» вниз сразу на «Жанр» =====
     // Lampa даёт выбрать текст описания, но никак его не подсвечивает.
@@ -407,12 +444,12 @@
             var text = box && box.querySelector('.full-descr__text');
             if (text && box.querySelectorAll('.selector').length > 1) text.classList.remove('selector');
         });
-    });
+    }, 'Lampa.Listener');
 
     if (window.appready) start();
     else if (window.Lampa && Lampa.Listener) {
         Lampa.Listener.follow('app', function (e) {
             if (e.type === 'ready') start();
         });
-    } else document.addEventListener('DOMContentLoaded', start);
+    }
 })();
