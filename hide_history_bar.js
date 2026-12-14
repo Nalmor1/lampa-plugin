@@ -71,8 +71,7 @@
         // Контейнеры окон: настройки, выбор (selectbox), модальные окна, уведомления
         css += 'body .settings__content, body .selectbox__content, body .selectbox__body,' +
                ' body .selectbox__scroll, body .modal__content, body .notice__content {' +
-               ' background: #000 !important; background-color: #000 !important;' +
-               ' background-image: none !important; }' +
+               ' background: #000 !important; }' +
                'body .settings__head {' +
                ' background: transparent !important; }';
     }
@@ -189,6 +188,8 @@
             root._hhbB = batch;
             hidden = checkEl(root);
         }
+        // у узла без дочерних элементов искать внутри нечего
+        if (!root.firstElementChild) return hidden;
         var nodes = root.querySelectorAll('.selector, .head__action');
         for (var i = 0; i < nodes.length; i++) {
             var n = nodes[i];
@@ -417,6 +418,11 @@
     if (window.openmatte_plugin) return;
     window.openmatte_plugin = true;
 
+    // Тихий вывод ошибок в консоль вместо пустого catch
+    function log(err) {
+        if (window.console && console.warn) console.warn('[open_matte]', err);
+    }
+
     var MATTE = /open[\s._\-]*mat{1,2}e(?![a-z])|без\s+(?:чёрных\s+|черных\s+)?полос/i;
 
     function isMatte(item) {
@@ -472,12 +478,21 @@
             return get.call(this, params, function (data) {
                 try {
                     patchData(data);
-                } catch (e) {}
+                } catch (e) { log(e); }
 
                 if (oncomplete) oncomplete(data);
             }, onerror);
         };
     }
 
-    if (window.Lampa && Lampa.Parser) start();
+    // Ограниченное ожидание: раз в 200 мс, максимум 150 раз (около 30 секунд)
+    var tries = 0;
+    (function wait() {
+        if (window.Lampa && Lampa.Parser && Lampa.Parser.get) return start();
+        if (++tries >= 150) {
+            log('не дождались: Lampa.Parser');
+            return;
+        }
+        setTimeout(wait, 200);
+    })();
 })();
