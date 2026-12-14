@@ -435,38 +435,10 @@
         if (window.console && console.warn) console.warn('[open_matte]', err);
     }
 
-    // Сколько раздач максимум отдавать в Lampa: чем их меньше, тем быстрее открывается список.
-    // Остаются все Open Matte (и «без чёрных полос»), а остальные места — по числу раздающих
-    var MAX_TORRENTS = 100;
-
     var MATTE = /open[\s._\-]*mat{1,2}e(?![a-z])|без\s+(?:чёрных\s+|черных\s+)?полос/i;
 
     function isMatte(item) {
         return MATTE.test(item.Title || '');
-    }
-
-    // Если раздач больше MAX_TORRENTS, оставляем лучшие. Порядок оставшихся не меняется
-    function trimData(data) {
-        if (!data || !Array.isArray(data.Results) || data.Results.length <= MAX_TORRENTS) return;
-
-        var ranked = data.Results.map(function (item, index) {
-            return {
-                index: index,
-                matte: isMatte(item) ? 1 : 0,
-                seeders: Number(item.Seeders) || 0
-            };
-        });
-
-        ranked.sort(function (a, b) {
-            return b.matte - a.matte || b.seeders - a.seeders || a.index - b.index;
-        });
-
-        var keep = {};
-        for (var i = 0; i < MAX_TORRENTS; i++) keep[ranked[i].index] = true;
-
-        data.Results = data.Results.filter(function (item, index) {
-            return keep[index] === true;
-        });
     }
 
     // Lampa строит список торрентов через Results.filter, поэтому порядок
@@ -517,12 +489,8 @@
         Lampa.Parser.get = function (params, oncomplete, onerror) {
             return get.call(this, params, function (data) {
                 try {
-                    trimData(data);
-                } catch (e) { log(e); }
-
-                try {
                     patchData(data);
-                } catch (e2) { log(e2); }
+                } catch (e) { log(e); }
 
                 if (oncomplete) oncomplete(data);
             }, onerror);
