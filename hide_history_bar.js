@@ -56,6 +56,14 @@
     // Прятать колесо загрузки в центре экрана (при переходе по вкладкам и разделам)
     var HIDE_LOADER = true;
 
+    // В списке торрентов у раздачи может быть до 40 плашек озвучек, из-за этого ТВ подтормаживает.
+    // Показываем только первые MAX_AUDIO_TAGS озвучек, остальные не рисуются (качество, разрешение, 5.1 и субтитры остаются).
+    // CSS считает плашки по порядку в строке, а перед озвучками обычно идут LEADING_TAGS плашки
+    // (качество, разрешение, 5.1), поэтому они учтены в расчёте
+    var LIMIT_AUDIO_TAGS = true;
+    var MAX_AUDIO_TAGS = 8;
+    var LEADING_TAGS = 3;
+
     // Все правила стилей — одним блоком
     var css = '.' + CLASS;
     for (var q = 0; q < HIDE_HEAD_CLASSES.length; q++) css += ',.head .' + HIDE_HEAD_CLASSES[q];
@@ -77,6 +85,10 @@
     }
     if (HIDE_LOADER) {
         css += '.activity__loader { display: none !important; }';
+    }
+    if (LIMIT_AUDIO_TAGS) {
+        css += '.torrent-item__ffprobe > .m-audio:nth-child(n+' + (LEADING_TAGS + MAX_AUDIO_TAGS + 1) + ')' +
+               ' { display: none !important; }';
     }
     var style = document.createElement('style');
     style.textContent = css;
