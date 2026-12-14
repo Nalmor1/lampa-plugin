@@ -435,20 +435,38 @@
         if (window.console && console.warn) console.warn('[open_matte]', err);
     }
 
-    // ===== Предзагрузка списка раздач =====
-    // Когда карточка фильма открыта дольше секунды, плагин заранее просит у парсера список раздач,
-    // чтобы после нажатия на «Торренты» он открылся быстрее. false — выключить предзагрузку целиком.
-    var PREFETCH = true;
-    var PREFETCH_DELAY = 1000;   // карточка должна быть открыта дольше (мс), иначе запрос не уходит
-    var PREFETCH_TTL = 120000;   // сколько хранить ответ (мс): 2 минуты
-    var PREFETCH_MAX = 2;        // сколько ответов держать в запасе
-    var PREFETCH_FAILS = 3;      // столько неудач подряд — предзагрузка замолкает...
-    var PREFETCH_PAUSE = 300000; // ...на 5 минут
+    // Сколько раздач максимум отдавать в Lampa: чем их меньше, тем быстрее открывается список.
+    // Остаются все Open Matte (и «без чёрных полос»), а остальные места — по числу раздающих
+    var MAX_TORRENTS = 100;
 
     var MATTE = /open[\s._\-]*mat{1,2}e(?![a-z])|без\s+(?:чёрных\s+|черных\s+)?полос/i;
 
     function isMatte(item) {
         return MATTE.test(item.Title || '');
+    }
+
+    // Если раздач больше MAX_TORRENTS, оставляем лучшие. Порядок оставшихся не меняется
+    function trimData(data) {
+        if (!data || !Array.isArray(data.Results) || data.Results.length <= MAX_TORRENTS) return;
+
+        var ranked = data.Results.map(function (item, index) {
+            return {
+                index: index,
+                matte: isMatte(item) ? 1 : 0,
+                seeders: Number(item.Seeders) || 0
+            };
+        });
+
+        ranked.sort(function (a, b) {
+            return b.matte - a.matte || b.seeders - a.seeders || a.index - b.index;
+        });
+
+        var keep = {};
+        for (var i = 0; i < MAX_TORRENTS; i++) keep[ranked[i].index] = true;
+
+        data.Results = data.Results.filter(function (item, index) {
+            return keep[index] === true;
+        });
     }
 
     // Lampa строит список торрентов через Results.filter, поэтому порядок
@@ -495,248 +513,20 @@
 
     function start() {
         var get = Lampa.Parser.get;
-        var clear = Lampa.Parser.clear;
 
-        var cache = {};       // ключ запроса → { json, time }
-        var order = [];       // ключи в порядке добавления
-        var inflight = null;  // идущая предзагрузка (одна за раз)
-        var failures = 0;
-        var pausedUntil = 0;
-        var timer = null;
+        Lampa.Parser.get = function (params, oncomplete, onerror) {
+            return get.call(this, params, function (data) {
+                try {
+                    trimData(data);
+                } catch (e) { log(e); }
 
-        // Обычный запрос парсера: как раньше, только с подъёмом Open Matte
-        function realGet(self, params, oncomplete, onerror) {
-            return get.call(self, params, function (data) {
                 try {
                     patchData(data);
-                } catch (e) { log(e); }
+                } catch (e2) { log(e2); }
 
                 if (oncomplete) oncomplete(data);
             }, onerror);
-        }
-
-        // Одинаковый ключ у предзагрузки и у настоящего запроса; поиск, уточнения и сезоны не трогаем
-        function keyOf(params) {
-            if (!params || params.from_search || params.clarification || params.global || params.other) return null;
-            var m = params.movie;
-            if (!m || !m.id || !params.search) return null;
-            return m.id + '|' + (m.original_name ? 'tv' : 'movie') + '|' + params.search;
-        }
-
-        function drop(key) {
-            delete cache[key];
-            var i = order.indexOf(key);
-            if (i !== -1) order.splice(i, 1);
-        }
-
-        function fresh(key) {
-            var c = cache[key];
-            if (!c) return null;
-            if (Date.now() - c.time > PREFETCH_TTL) {
-                drop(key);
-                return null;
-            }
-            return c;
-        }
-
-        function store(key, data) {
-            drop(key);
-            cache[key] = { json: JSON.stringify(data), time: Date.now() };
-            order.push(key);
-            while (order.length > PREFETCH_MAX) delete cache[order.shift()];
-        }
-
-        // Каждому получателю отдаём свою копию: Lampa меняет и пересортировывает полученный список
-        function deliver(key, json, oncomplete) {
-            var data;
-            try {
-                data = JSON.parse(json);
-            } catch (e) {
-                log(e);
-                drop(key);
-                return false;
-            }
-            try {
-                patchData(data);
-            } catch (e2) { log(e2); }
-
-            if (oncomplete) oncomplete(data);
-            return true;
-        }
-
-        function timeoutMs() {
-            var s = 0;
-            try {
-                s = Number(Lampa.Storage.field('parse_timeout'));
-            } catch (e) { log(e); }
-            return (s > 0 ? s : 15) * 1000 + 2000;
-        }
-
-        // Тот, кто ждал предзагрузку: берёт готовое, а при любой неудаче делает обычный запрос
-        function release(w, key, ok) {
-            if (w.done) return;
-            w.done = true;
-
-            var hit = ok ? fresh(key) : null;
-            if (hit && deliver(key, hit.json, w.oncomplete)) return;
-
-            realGet(w.self, w.params, w.oncomplete, w.onerror);
-        }
-
-        function finish(mine, ok, data) {
-            if (inflight !== mine) return; // уже сброшена (очистка парсера или таймаут)
-            inflight = null;
-
-            if (ok) {
-                failures = 0;
-                try {
-                    store(mine.key, data);
-                } catch (e) {
-                    log(e);
-                    ok = false;
-                }
-            } else if (++failures >= PREFETCH_FAILS) {
-                failures = 0;
-                pausedUntil = Date.now() + PREFETCH_PAUSE;
-            }
-
-            for (var i = 0; i < mine.waiters.length; i++) {
-                try {
-                    release(mine.waiters[i], mine.key, ok);
-                } catch (e2) { log(e2); }
-            }
-        }
-
-        function startPrefetch(card) {
-            if (!PREFETCH || inflight || Date.now() < pausedUntil) return;
-            if (!card || !card.id || card.adult) return;
-            if (!window.lampa_settings || !window.lampa_settings.torrents_use) return;
-
-            var St = Lampa.Storage;
-            if (!St || !St.field || !St.field('parser_use')) return;
-
-            var type = St.field('parser_torrent_type');
-            if (type !== 'jackett' && type !== 'prowlarr') return;
-
-            // Запрос собираем так же, как кнопка «Торренты» в Lampa
-            var year = ((card.first_air_date || card.release_date || '0000') + '').slice(0, 4);
-            var names = {
-                df: card.original_title,
-                df_year: card.original_title + ' ' + year,
-                df_lg: card.original_title + ' ' + card.title,
-                df_lg_year: card.original_title + ' ' + card.title + ' ' + year,
-                lg: card.title,
-                lg_year: card.title + ' ' + year,
-                lg_df: card.title + ' ' + card.original_title,
-                lg_df_year: card.title + ' ' + card.original_title + ' ' + year
-            };
-            var params = {
-                url: '',
-                component: 'torrents',
-                search: names[St.field('parse_lang')] || card.original_title || card.title,
-                search_one: card.title,
-                search_two: card.original_title,
-                movie: card,
-                page: 1
-            };
-
-            var key = keyOf(params);
-            if (!key || fresh(key)) return;
-
-            var mine = { key: key, waiters: [], deadline: Date.now() + timeoutMs() };
-            inflight = mine;
-
-            // Если Lampa молча оборвала запрос, предзагрузка не должна зависнуть навсегда
-            setTimeout(function () {
-                if (inflight === mine) inflight = null;
-            }, timeoutMs());
-
-            try {
-                get.call(Lampa.Parser, params, function (data) {
-                    finish(mine, true, data);
-                }, function () {
-                    finish(mine, false);
-                });
-            } catch (e) {
-                log(e);
-                finish(mine, false);
-            }
-        }
-
-        function cancelSchedule() {
-            if (timer) {
-                clearTimeout(timer);
-                timer = null;
-            }
-        }
-
-        function schedule(card) {
-            cancelSchedule();
-            timer = setTimeout(function () {
-                timer = null;
-                try {
-                    startPrefetch(card);
-                } catch (e) { log(e); }
-            }, PREFETCH_DELAY);
-        }
-
-        Lampa.Parser.get = function (params, oncomplete, onerror) {
-            var key = null;
-            try {
-                key = PREFETCH ? keyOf(params) : null;
-            } catch (e) { log(e); }
-
-            if (key) {
-                var self = this;
-                var hit = fresh(key);
-
-                if (hit) {
-                    // Отдаём не сразу, а как после сети: Lampa после вызова парсера ещё настраивает экран
-                    setTimeout(function () {
-                        if (!deliver(key, hit.json, oncomplete)) realGet(self, params, oncomplete, onerror);
-                    }, 0);
-                    return;
-                }
-
-                var cur = inflight;
-                if (cur && cur.key === key) {
-                    var w = { self: self, params: params, oncomplete: oncomplete, onerror: onerror, done: false };
-                    cur.waiters.push(w);
-                    // Если ответа не будет, ждём не дольше обычного таймаута парсера и делаем свой запрос
-                    setTimeout(function () {
-                        release(w, key, false);
-                    }, Math.max(0, cur.deadline - Date.now()));
-                    return;
-                }
-            }
-
-            return realGet(this, params, oncomplete, onerror);
         };
-
-        // Очистка парсера (выход с экрана торрентов) обрывает сеть, поэтому сбрасываем и предзагрузку
-        if (typeof clear === 'function') {
-            Lampa.Parser.clear = function () {
-                try {
-                    if (inflight) {
-                        for (var i = 0; i < inflight.waiters.length; i++) inflight.waiters[i].done = true;
-                        inflight = null;
-                    }
-                } catch (e) { log(e); }
-
-                return clear.apply(this, arguments);
-            };
-        }
-
-        if (PREFETCH && Lampa.Listener) {
-            Lampa.Listener.follow('full', function (e) {
-                if (e && e.type === 'complite' && e.data && e.data.movie) schedule(e.data.movie);
-            });
-
-            // Ушли с карточки на другой экран — запрос, который ещё не успел уйти, отменяем
-            Lampa.Listener.follow('activity', function (e) {
-                if (e && (e.type === 'create' || e.type === 'start') && e.component && e.component !== 'full') cancelSchedule();
-            });
-        }
     }
 
     // Ограниченное ожидание: раз в 200 мс, максимум 150 раз (около 30 секунд)
