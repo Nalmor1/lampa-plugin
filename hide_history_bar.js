@@ -300,28 +300,9 @@
         try { fixHeadTitle(); } catch (e) { log(e); }
     });
 
-    // Если Lampa заменит элемент заголовка, наблюдатель переезжает на новый.
-    // За родителем следим только за заменой детей (без subtree), часы и индикаторы не задеваются.
-    var titleEl = null, titleBox = null;
-    var boxObserver = new MutationObserver(function () {
-        try { bindTitle(); fixHeadTitle(); } catch (e) { log(e); }
-    });
-
-    function bindTitle() {
-        var t = document.querySelector('.head__title');
-        if (!t || t === titleEl) return;
-        titleObserver.disconnect();
-        titleEl = t;
-        titleObserver.observe(t, { childList: true, characterData: true, subtree: true });
-        if (t.parentNode && t.parentNode !== titleBox) {
-            titleBox = t.parentNode;
-            boxObserver.disconnect();
-            boxObserver.observe(titleBox, { childList: true });
-        }
-    }
-
     function watchHead() {
-        bindTitle();
+        var title = document.querySelector('.head__title');
+        if (title) titleObserver.observe(title, { childList: true, characterData: true, subtree: true });
 
         var actions = document.querySelector('.head__actions') || document.querySelector('.head');
         if (!actions) return;
@@ -388,9 +369,6 @@
                 var root = html && html.jquery ? html[0] : html;
                 var line = root && root.querySelector && root.querySelector('.watched-history.selector');
                 if (line && matchesText((line.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase())) hideEl(line);
-                // скрытые элементы, которым Lampa вернула selector, снова убираем из пути пульта
-                var dead = root && root.querySelectorAll ? root.querySelectorAll('.' + CLASS + '.selector') : [];
-                for (var d = 0; d < dead.length; d++) dead[d].classList.remove('selector', 'focus', 'hover');
             } catch (e) { log(e); }
             return collectionSet.apply(this, arguments);
         };
@@ -437,23 +415,12 @@
         });
     }, 'Lampa.Listener');
 
-    // Запуск один раз: ждём Lampa.Listener или appready, повторная регистрация исключена
-    var started = false;
-    function startOnce() {
-        if (started) return;
-        started = true;
-        start();
-    }
-
-    waitFor(function () {
-        return window.appready || (window.Lampa && Lampa.Listener);
-    }, function () {
-        if (window.appready) return startOnce();
+    if (window.appready) start();
+    else if (window.Lampa && Lampa.Listener) {
         Lampa.Listener.follow('app', function (e) {
-            if (e.type === 'ready') startOnce();
+            if (e.type === 'ready') start();
         });
-        if (window.appready) startOnce(); // ready мог прийти между проверками
-    }, 'Lampa.Listener / appready');
+    }
 })();
 
 // ===== Open Matte: такие раздачи поднимаются в начало списка торрентов =====
